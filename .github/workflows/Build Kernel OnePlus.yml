@@ -1439,6 +1439,10 @@ jobs:
           fi
 
           make O=out "${MAKE_ARGS[@]}" gki_defconfig --no-print-directory
+          # [MTK-fix3] 6.12 内核 gendwarfksyms 需要 DWARF 调试信息；KSU 经软链编译的
+          # init.o 无调试信息会报 dwarf_get_units failed。退回传统 genksyms（成品无影响）
+          make O=out "${MAKE_ARGS[@]}" CONFIG_GENDWARFKSYMS=n --no-print-directory || true
+          ./scripts/config --file out/.config -d GENDWARFKSYMS 2>/dev/null || true
 
           if [[ "$KERNEL_VERSION" == 5.* ]]; then
             echo "# 设置 LTO = thin"
