@@ -734,6 +734,21 @@ jobs:
           echo "KSU_VERSION_TAG=$KSU_VERSION_TAG" >> $GITHUB_ENV
 
           GIT_HASH=$(git rev-parse --short HEAD)
+          # [MTK-fix2] avc_has_perm 签名兼容：OPPO 私有树(主线6.12风格)是 5 参数(无 selinux_state)
+          # 检测内核 avc.h 签名，把 KSU 的 compat 宏改写为对应形态
+          KAVC_HDR=../../security/selinux/include/avc.h
+          if [ ! -f "$KAVC_HDR" ]; then KAVC_HDR=$(find .. -path "*/security/selinux/include/avc.h" | head -n1); fi
+          if [ -f "$KAVC_HDR" ] && ! grep -q "avc_has_perm(u32 ssid, u32 tsid, u16 tclass, u32 requested,$" "$KAVC_HDR"; then
+            :
+          fi
+          if [ -f "$KAVC_HDR" ] && grep -qE "int avc_has_perm\(u32 ssid, u32 tsid, u16 tclass, u32 requested, *\n?\s*struct common_audit_data \*auditdata\);" "$KAVC_HDR"; then
+            HAS_SELINUX_STATE=$(grep -c "selinux_state" "$KAVC_HDR" || true)
+            if [ "$HAS_SELINUX_STATE" = "0" ]; then
+              echo "[MTK-fix2] kernel avc_has_perm uses 5-arg signature (no selinux_state), patching KSU util.h"
+              sed -i 's|#define ksu_avc_has_perm_compat(.*) avc_has_perm(&selinux_state, __VA_ARGS__)|#define ksu_avc_has_perm_compat(...) avc_has_perm(__VA_ARGS__)|' kernel/include/util.h || true
+              grep -n "ksu_avc_has_perm_compat" kernel/include/util.h || echo "[MTK-fix2] macro not found in util.h (may differ), trying perm.c direct"
+            fi
+          fi
           echo "GIT_HASH=$GIT_HASH"
 
           # 组装版本号
