@@ -510,6 +510,15 @@ jobs:
             echo "KERNEL_REPOS=$KERNEL_REPOS" >> "$GITHUB_ENV"
           else
             echo "❎ 未找到 build.config.msm.common，可能是天玑清单或纯 Kleaf 构建结构"
+          # [MTK-fix] 天玑私有内核树适配：kernel-6.12 结构下建软链，让 ./common/ 指向真实内核源码
+          if [ ! -d kernel_platform/common ] && [ -d kernel-6.12 ]; then
+            echo "🔗 [MTK-fix] 检测到天玑私有内核树 (kernel-6.12)，创建软链 kernel_platform/common -> ../kernel-6.12"
+            ln -sfn "$(pwd)/kernel-6.12" kernel_platform/common
+          elif [ ! -d kernel_platform/common ] && ls -d kernel-6.* >/dev/null 2>&1; then
+            KDIR=$(ls -d kernel-6.* | head -n1)
+            echo "🔗 [MTK-fix] 检测到私有内核树 ($KDIR)，创建软链 kernel_platform/common -> ../$KDIR"
+            ln -sfn "$(pwd)/$KDIR" kernel_platform/common
+          fi
           fi
 
           # 移除 ABI 保护
