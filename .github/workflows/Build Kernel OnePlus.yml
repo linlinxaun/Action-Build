@@ -739,8 +739,9 @@ jobs:
           UTLH=$(find "$KSU_DIR" -name "util.h" -path "*include*" 2>/dev/null | head -n1)
           [ -z "$UTLH" ] && UTLH=$(pwd)/kernel/include/util.h
           echo "[MTK-fix2] KSU util.h: $UTLH"
-          KAVC_HDR=$(find ../.. -maxdepth 4 -path "*security/selinux/include/avc.h" 2>/dev/null | head -n1)
-          [ -z "$KAVC_HDR" ] && KAVC_HDR=$(find .. -maxdepth 5 -path "*security/selinux/include/avc.h" 2>/dev/null | head -n1)
+          KAVC_HDR=$(find ../.. -path "*security/selinux/include/avc.h" 2>/dev/null | head -n1)
+          [ -z "$KAVC_HDR" ] && KAVC_HDR=$(find .. -path "*security/selinux/include/avc.h" 2>/dev/null | head -n1)
+          echo "[MTK-fix2] fallback grep search:"; grep -rl "avc_has_perm(u32 ssid" ../.. --include="avc.h" 2>/dev/null | head -n1
           echo "[MTK-fix2] kernel avc.h: $KAVC_HDR"
           if [ -f "$UTLH" ] && [ -n "$KAVC_HDR" ] && ! grep -q "selinux_state" "$KAVC_HDR"; then
             echo "[MTK-fix2] 5-arg signature confirmed, patching util.h"
