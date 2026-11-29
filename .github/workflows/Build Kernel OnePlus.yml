@@ -545,6 +545,31 @@ jobs:
               echo "CONFIG_ARCH_MEDIATEK=y" >> kernel_platform/common/arch/arm64/configs/gki_defconfig
               echo "✅ [MTK-safe] 已向 gki_defconfig 追加 CONFIG_ARCH_MEDIATEK=y"
             fi
+            # [MTK-safe2] 绿屏+无限重启修复：私有树的 gki_defconfig(约700项)是精简版，
+            # 真机所需的大量 SoC/显示/外设 CONFIG 只存在于 arch/arm64/configs/defconfig
+            # (约1700项, 含 CONFIG_DRM_MEDIATEK=y 等显示管线)。FAST_BUILD 的
+            # make gki_defconfig 会丢掉这些，导致刷入后显示驱动缺位 → 绿屏/重启。
+            # 方案：构建时把 defconfig 中有而 gki_defconfig 中没有的 CONFIG 行
+            # 合并追加到 gki_defconfig，olddefconfig 阶段会自行过滤无效项。
+            DEV_DEFCONFIG="kernel_platform/common/arch/arm64/configs/defconfig"
+            if [ -f "$DEV_DEFCONFIG" ]; then
+              MERGED=0
+              while IFS= read -r line; do
+                case "$line" in
+                  CONFIG_*=*)
+                    KEY="${line%%=*}"
+                    if ! grep -qF "${KEY}=" kernel_platform/common/arch/arm64/configs/gki_defconfig && \
+                       ! grep -qF "# ${KEY} is not set" kernel_platform/common/arch/arm64/configs/gki_defconfig; then
+                      printf '%s\n' "$line" >> kernel_platform/common/arch/arm64/configs/gki_defconfig
+                      MERGED=$((MERGED+1))
+                    fi
+                    ;;
+                esac
+              done < "$DEV_DEFCONFIG"
+              echo "✅ [MTK-safe2] 已从真机 defconfig 合并 $MERGED 条缺失 CONFIG 到 gki_defconfig"
+            else
+              echo "⚠️ [MTK-safe2] 未找到真机 defconfig，保持原 gki_defconfig"
+            fi
           fi
 
       - name: Kernel Version Handling
