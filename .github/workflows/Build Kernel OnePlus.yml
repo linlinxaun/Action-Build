@@ -394,11 +394,18 @@ jobs:
 
       - name: Create and Enable 3G Swap
         run: |
-          sudo swapoff -a
-          sudo fallocate -l 3G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          sudo swapoff -a || true
+          # 空间不足时跳过 3G swap(fallocate 失败), 用现有 swap/内存继续构建;
+          # Ubuntu-24.04 runner 自带 4G swap, 缺 3G swap 对编译影响有限
+          sudo rm -f /swapfile
+          if sudo fallocate -l 3G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile || true
+            echo "✅ 3G swap 已启用"
+          else
+            echo "⚠️ 无法分配 3G swapfile(磁盘空间不足), 跳过 swap 创建"
+          fi
           free -h
 
       - name: Set Cache Environment
