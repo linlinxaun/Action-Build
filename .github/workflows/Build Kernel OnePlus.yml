@@ -889,14 +889,26 @@ jobs:
             patch -p1 < 50_add_susfs_in_gki-${{ env.KANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" postfix "$PWD" || echo "::warning::SusfsCompat postfix 失败"
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" revert "$PWD" || echo "::warning::SusfsCompat revert 失败"
-            # [MTK-safe3] OPPO 私有树(6.12.23) 的 fs/notify/fdinfo.c 上 SUSFS 补丁部分
-            # hunk 失败被 || true 吞掉后, show_fdinfo(2参) 与 inotify_fdinfo(3参) 签名
-            # 不一致 → 编译报 incompatible function pointer。fdinfo 的 SUSFS 伪装功能
-            # 对 root 无影响, 签名不一致时直接用 git 恢复原版文件。
-            if [ -f fs/notify/fdinfo.c ] && git ls-files --error-unmatch fs/notify/fdinfo.c >/dev/null 2>&1; then
-              if grep -q "CONFIG_KSU_SUSFS" fs/notify/fdinfo.c && ! grep -q "struct fsnotify_mark \*mark, struct file \*file" fs/notify/fdinfo.c; then
-                git checkout -- fs/notify/fdinfo.c
-                echo "✅ [MTK-safe3] fdinfo.c 签名不一致, 已回退为原版(SUSFS fdinfo 伪装在此树不适用, 不影响 root/SUSFS 其它功能)"
+            # [MTK-safe3] OPPO 私有树(6.12.23) 的 fs/notify/fdinfo.c 上 SUSFS 补丁的
+            # Hunk#1(show_fdinfo 3参化) 失败被 || true 吞掉, 而 Hunk#2/3/4(inotify_fdinfo
+            # 3参化) 成功 → 函数指针签名不匹配编译报错。fdinfo 的 SUSFS 伪装不影响 root。
+            # 治本方案: 无论当前文件处于什么状态, 强制把 fdinfo.c 统一为 3 参签名
+            # (SUSFS 补丁的 Hunk#2/3/4 已经成功写入, 只需把漏掉的 show_fdinfo 定义与
+            # 调用点手动补齐)。
+            if [ -f fs/notify/fdinfo.c ] && grep -q "CONFIG_KSU_SUSFS" fs/notify/fdinfo.c; then
+              if ! grep -q "void (\*show)(struct seq_file \*m," fs/notify/fdinfo.c; then
+                # show_fdinfo 定义还是 2 参: 手工改成 3 参
+                perl -0pi -e 's/static void show_fdinfo\(struct seq_file \*m, struct file \*f,\n\t\t\tvoid \(\*show\)\(struct seq_file \*m,\n\t\t\t\t     struct fsnotify_mark \*mark\)\)/static void show_fdinfo(struct seq_file *m, struct file *f,\n\t\t\tvoid (*show)(struct seq_file *m,\n\t\t\t\t     struct fsnotify_mark *mark,\n\t\t\t\t     struct file *file))/g' fs/notify/fdinfo.c
+                # 调用点: show(m, mark); -> show(m, mark, f);
+                perl -pi -e 's/\t\tshow\(m, mark\);/\t\tshow(m, mark, f);/g' fs/notify/fdinfo.c
+                echo "✅ [MTK-safe3] fdinfo.c show_fdinfo 已手工统一为 3 参签名"
+              fi
+              # 兜底: 若 inotify_fdinfo/fanotify_fdinfo 仍是 2 参(补丁整体失败)则整体恢复
+              if ! grep -q "inotify_fdinfo(struct seq_file \*m, struct fsnotify_mark \*mark, struct file \*file)" fs/notify/fdinfo.c && grep -q "CONFIG_KSU_SUSFS" fs/notify/fdinfo.c; then
+                if git ls-files --error-unmatch fs/notify/fdinfo.c >/dev/null 2>&1; then
+                  git checkout -- fs/notify/fdinfo.c
+                  echo "✅ [MTK-safe3] fdinfo.c 整体回退为原版(SUSFS fdinfo 伪装不适用)"
+                fi
               fi
             fi
             echo "susfs_patch完成"
