@@ -529,13 +529,15 @@ jobs:
             rm -f "$dir/android/abi_gki_protected_exports_"* 2>/dev/null || echo "No protected exports in $dir"
           done
 
-          # 移除构建审查
-          if grep -q 'check_defconfig' kernel_platform/common/build.config.gki; then
-            sed -i 's/check_defconfig//' kernel_platform/common/build.config.gki
-          fi
-          if grep -q 'check_defconfig = None,' kernel_platform/build/kernel/kleaf/common_kernels.bzl; then
-            sed -i 's/check_defconfig = None,/check_defconfig = "disabled",/' kernel_platform/build/kernel/kleaf/common_kernels.bzl
-            sed -i 's/if check_defconfig == None:/if False:  # check_defconfig == None:/' kernel_platform/build/kernel/kleaf/common_kernels.bzl
+          # [MTK-safe] OPPO/MTK 私有树整树编译时的兼容处理：
+          # 私有树的 gki_defconfig 与官方 GKI 有差异，直接 make gki_defconfig + olddefconfig
+          # 可能丢掉 SoC 关键配置。追加 ARCH_MEDIATEK（Find X9 = MT6993 天玑9500）。
+          # 注意：此段在 KERNEL_REPOS 检测之后执行，仅针对私有树（无 build.config.msm.common）。
+          if [ -z "$KERNEL_REPOS" ] && [ -f kernel_platform/common/arch/arm64/configs/gki_defconfig ]; then
+            if ! grep -q '^CONFIG_ARCH_MEDIATEK=y' kernel_platform/common/arch/arm64/configs/gki_defconfig; then
+              echo "CONFIG_ARCH_MEDIATEK=y" >> kernel_platform/common/arch/arm64/configs/gki_defconfig
+              echo "✅ [MTK-safe] 已向 gki_defconfig 追加 CONFIG_ARCH_MEDIATEK=y"
+            fi
           fi
 
       - name: Kernel Version Handling
@@ -1048,7 +1050,11 @@ jobs:
           cd kernel_workspace/kernel_platform/common
           echo "正在启用内核级基带保护支持…"
           curl -LSs https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh | bash
-          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' ./security/Kconfig
+          # [MTK-safe] 仅在 CONFIG_LSM 存在默认值时追加 baseband_guard。
+          # 直接替换 default 行里的 selinux 可能改变 LSM 初始化顺序导致无法开机，
+          # 保守做法是保持原顺序并在尾部追加。
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux,smack,tomoyo,apparmor,ipe,bpf"$/selinux,smack,tomoyo,apparmor,ipe,bpf,baseband_guard"/ } }' ./security/Kconfig
+          grep -n 'baseband_guard' ./security/Kconfig || echo "⚠️ [MTK-safe] 未能修改 CONFIG_LSM 默认值（结构不同），BBG 将仅以模块形式存在"
 
       - name: Apply NOMOUNT
         if: ${{ github.event.inputs.NOMOUNT == 'true' }}
@@ -1133,6 +1139,18 @@ jobs:
           # LSM配置*
           if [ "${{ github.event.inputs.LSM_BBG }}" = "true" ]; then
             kcfg_set "CONFIG_BBG=y"
+          fi
+
+          # [MTK-safe] 页面大小保护：OPPO ColorOS 16 私有树（如 Find X9 / MT6993）
+          # 的用户空间按 4K 页编译（gki_defconfig 中 CONFIG_LOCALVERSION="-4k"）。
+          # 若在 16K 页内核上直接刷入，init/binder/surfaceflinger 全部无法工作，
+          # 表现为卡 OPPO logo / 无限重启。仅当 defconfig 未显式选择页面大小时
+          # 才强制写 4K，避免覆盖任何显式配置。
+          if [ -f ./arch/arm64/Kconfig ] && grep -q 'config ARM64_4K_PAGES' ./arch/arm64/Kconfig; then
+            if ! grep -qE 'CONFIG_ARM64_(4K|16K|64K)_PAGES' "$CONFIG_FILE"; then
+              kcfg_set "CONFIG_ARM64_4K_PAGES=y"
+              echo "✅ [MTK-safe] gki_defconfig 未选择页面大小，强制 CONFIG_ARM64_4K_PAGES=y（ColorOS 16 用户空间为 4K 页）"
+            fi
           fi
 
           # DROID_SPACES配置*
@@ -1443,6 +1461,13 @@ jobs:
           # init.o 无调试信息会报 dwarf_get_units failed。退回传统 genksyms（成品无影响）
           make O=out "${MAKE_ARGS[@]}" CONFIG_GENDWARFKSYMS=n --no-print-directory || true
           ./scripts/config --file out/.config -d GENDWARFKSYMS 2>/dev/null || true
+
+          # [MTK-safe] 私有树（kernel-6.x，无 KMI 约束）下关闭 MODVERSIONS：
+          # KSU 通过软链注入源码后 gendwarfksyms/genksyms 无法生成稳定的符号 CRC
+          # （CONFIG_MODULE_SCMVERSION 亦依赖 git 元数据，私有树浅克隆下会失败），
+          # 保留 MODVERSIONS 会导致 vendor 模块加载报 invalid module layout。
+          # 该机型的 GKI 模块随 ROM 提供，关闭后不影响启动。
+          ./scripts/config --file out/.config -d MODVERSIONS 2>/dev/null || true
 
           if [[ "$KERNEL_VERSION" == 5.* ]]; then
             echo "# 设置 LTO = thin"
