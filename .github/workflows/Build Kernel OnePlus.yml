@@ -1531,6 +1531,11 @@ jobs:
           # 保留 MODVERSIONS 会导致 vendor 模块加载报 invalid module layout。
           # 该机型的 GKI 模块随 ROM 提供，关闭后不影响启动。
           ./scripts/config --file out/.config -d MODVERSIONS 2>/dev/null || true
+          # [MTK-safe4] 合并真机 defconfig 后 btrfs/ubi 从内置变为模块，它们使用
+          # VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver 命名空间的
+          # 符号但源码没有 MODULE_IMPORT_NS() → modpost 阶段报 ERROR 中断。
+          # AOSP 内部文件系统模块本就依赖该命名空间豁免，关闭缺失导入校验即可。
+          ./scripts/config --file out/.config -e MODULE_ALLOW_MISSING_NAMESPACE_IMPORTS 2>/dev/null || true
 
           if [[ "$KERNEL_VERSION" == 5.* ]]; then
             echo "# 设置 LTO = thin"
