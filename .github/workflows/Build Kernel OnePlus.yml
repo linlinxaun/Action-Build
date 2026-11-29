@@ -889,12 +889,11 @@ jobs:
             patch -p1 < 50_add_susfs_in_gki-${{ env.KANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" postfix "$PWD" || echo "::warning::SusfsCompat postfix 失败"
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" revert "$PWD" || echo "::warning::SusfsCompat revert 失败"
-            # [MTK-safe3] OPPO 私有树(6.12.23) 的 fs/notify/fdinfo.c 上 SUSFS 补丁的
-            # Hunk#1(show_fdinfo 3参化) 失败被 || true 吞掉, 而 Hunk#2/3/4(inotify_fdinfo
-            # 3参化) 成功 → 函数指针签名不匹配编译报错。fdinfo 的 SUSFS 伪装不影响 root。
-            # 治本方案: 无论当前文件处于什么状态, 强制把 fdinfo.c 统一为 3 参签名
-            # (SUSFS 补丁的 Hunk#2/3/4 已经成功写入, 只需把漏掉的 show_fdinfo 定义与
-            # 调用点手动补齐)。
+            # [MTK-safe3] OPPO 私有树(6.12.23) 的 fs/notify/fdinfo.c 上 SUSFS 补丁只把
+            # inotify_fdinfo 改为 3 参, fanotify_fdinfo 保持 2 参, 而 Hunk#1 的
+            # show_fdinfo 3参化在私有树上打不进 → 传 2 参回调给 3 参指针编译报错。
+            # 治本: 手工把 show_fdinfo 定义/调用点统一为 3 参, 并给 fanotify_fdinfo
+            # 补一个未使用的 file 参数使其签名兼容(SUSFS fdinfo 伪装不影响 root)。
             if [ -f fs/notify/fdinfo.c ] && grep -q "CONFIG_KSU_SUSFS" fs/notify/fdinfo.c; then
               if ! grep -q "void (\*show)(struct seq_file \*m," fs/notify/fdinfo.c; then
                 # show_fdinfo 定义还是 2 参: 手工改成 3 参
@@ -903,12 +902,15 @@ jobs:
                 perl -pi -e 's/\t\tshow\(m, mark\);/\t\tshow(m, mark, f);/g' fs/notify/fdinfo.c
                 echo "✅ [MTK-safe3] fdinfo.c show_fdinfo 已手工统一为 3 参签名"
               fi
-              # 兜底: 若 inotify_fdinfo/fanotify_fdinfo 仍是 2 参(补丁整体失败)则整体恢复
-              if ! grep -q "inotify_fdinfo(struct seq_file \*m, struct fsnotify_mark \*mark, struct file \*file)" fs/notify/fdinfo.c && grep -q "CONFIG_KSU_SUSFS" fs/notify/fdinfo.c; then
-                if git ls-files --error-unmatch fs/notify/fdinfo.c >/dev/null 2>&1; then
-                  git checkout -- fs/notify/fdinfo.c
-                  echo "✅ [MTK-safe3] fdinfo.c 整体回退为原版(SUSFS fdinfo 伪装不适用)"
-                fi
+              # fanotify_fdinfo 若仍是 2 参 → 补一个未使用的 file 参数(传给 show 前不使用)
+              if grep -q "static void fanotify_fdinfo(struct seq_file \*m, struct fsnotify_mark \*mark)$" fs/notify/fdinfo.c; then
+                perl -0pi -e 's/static void fanotify_fdinfo\(struct seq_file \*m, struct fsnotify_mark \*mark\)\n\{/static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)\n{\n\t(void)file;/' fs/notify/fdinfo.c
+                echo "✅ [MTK-safe3] fanotify_fdinfo 已补齐 3 参签名"
+              fi
+              # 最终一致性校验: 任何一个 fdinfo 回调与 show_fdinfo 指针签名不匹配则整体回退
+              if grep -q "static void fanotify_fdinfo(struct seq_file \*m, struct fsnotify_mark \*mark)$" fs/notify/fdinfo.c && git ls-files --error-unmatch fs/notify/fdinfo.c >/dev/null 2>&1; then
+                git checkout -- fs/notify/fdinfo.c
+                echo "✅ [MTK-safe3] fdinfo.c 整体回退为原版(SUSFS fdinfo 伪装不适用)"
               fi
             fi
             echo "susfs_patch完成"
