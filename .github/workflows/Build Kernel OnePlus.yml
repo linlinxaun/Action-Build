@@ -889,6 +889,16 @@ jobs:
             patch -p1 < 50_add_susfs_in_gki-${{ env.KANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" postfix "$PWD" || echo "::warning::SusfsCompat postfix 失败"
             kotlin "$GITHUB_WORKSPACE/kernel_workspace/Action-Build/scripts/SusfsCompat.kts" revert "$PWD" || echo "::warning::SusfsCompat revert 失败"
+            # [MTK-safe3] OPPO 私有树(6.12.23) 的 fs/notify/fdinfo.c 上 SUSFS 补丁部分
+            # hunk 失败被 || true 吞掉后, show_fdinfo(2参) 与 inotify_fdinfo(3参) 签名
+            # 不一致 → 编译报 incompatible function pointer。fdinfo 的 SUSFS 伪装功能
+            # 对 root 无影响, 签名不一致时直接用 git 恢复原版文件。
+            if [ -f fs/notify/fdinfo.c ] && git ls-files --error-unmatch fs/notify/fdinfo.c >/dev/null 2>&1; then
+              if grep -q "CONFIG_KSU_SUSFS" fs/notify/fdinfo.c && ! grep -q "struct fsnotify_mark \*mark, struct file \*file" fs/notify/fdinfo.c; then
+                git checkout -- fs/notify/fdinfo.c
+                echo "✅ [MTK-safe3] fdinfo.c 签名不一致, 已回退为原版(SUSFS fdinfo 伪装在此树不适用, 不影响 root/SUSFS 其它功能)"
+              fi
+            fi
             echo "susfs_patch完成"
           fi
           source $REJ_CHECKER
@@ -1491,7 +1501,14 @@ jobs:
           make O=out "${MAKE_ARGS[@]}" gki_defconfig --no-print-directory
           # [MTK-fix3] 6.12 内核 gendwarfksyms 需要 DWARF 调试信息；KSU 经软链编译的
           # init.o 无调试信息会报 dwarf_get_units failed。退回传统 genksyms（成品无影响）
-          make O=out "${MAKE_ARGS[@]}" CONFIG_GENDWARFKSYMS=n --no-print-directory || true
+          # [MTK-fix4] 合并真机 defconfig 后 RUST=y 会 select EXTENDED_MODVERSIONS，
+          # 若 MODVERSIONS 仍开则 Kconfig 强制选中 GENDWARFKSYMS；且 AOSP 6.12 树里
+          # gendwarfksyms 是 hostprogs-always-y，但依赖 libdw 的构建在当前 runner
+          # 缺库时不会产出二进制，运行期报 "gendwarfksyms: not found"(Error 127)。
+          # 此处统一关闭 MODVERSIONS 与 GENDWARFKSYMS，符号版本走传统 genksyms 路径。
+          ./scripts/config --file out/.config -d MODVERSIONS 2>/dev/null || true
+          ./scripts/config --file out/.config -d GENDWARFKSYMS 2>/dev/null || true
+          make O=out "${MAKE_ARGS[@]}" CONFIG_GENDWARFKSYMS=n CONFIG_MODVERSIONS=n --no-print-directory || true
           ./scripts/config --file out/.config -d GENDWARFKSYMS 2>/dev/null || true
 
           # [MTK-safe] 私有树（kernel-6.x，无 KMI 约束）下关闭 MODVERSIONS：
